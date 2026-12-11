@@ -1,0 +1,7 @@
+// KLUTECH-DiskPack Windows Resource File
+// Autor: Otacon86 (MIT License)
+
+#include <windows.h>
+
+// Icon-ID 1 fuer KDPACKWIN.EXE
+1 ICON "kdpackwin.ico"

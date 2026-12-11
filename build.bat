@@ -20,7 +20,7 @@ if not defined WATCOM (
 
 if defined WATCOM (
     set "PATH=%WATCOM%\binnt;%WATCOM%\binw;%PATH%"
-    set "INCLUDE=%WATCOM%\h;%WATCOM%\h\nt;src\common;src\pack_win;%INCLUDE%"
+    set "INCLUDE=%WATCOM%\h;%WATCOM%\h\nt;src\common;src\pack_win;src\unpack_dos;%INCLUDE%"
 )
 
 echo ============================================
@@ -34,44 +34,73 @@ if /I "%~1"=="win" goto :build_win
 :build_win
 echo.
 echo [1/2] Baue Windows-Tool (%BIN_DIR%\KDPACKWIN.EXE)...
-where wcl386 >nul 2>&1
-if %ERRORLEVEL%==0 (
-    wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\common\crc32.c -fo="%OBJ_WIN%\crc32.obj"
-    if errorlevel 1 goto :fail
-    wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\common\kdp_comp.c -fo="%OBJ_WIN%\kdp_comp.obj"
-    if errorlevel 1 goto :fail
-    wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack.c -fo="%OBJ_WIN%\kdp_pack.obj"
-    if errorlevel 1 goto :fail
-    wcl386 -bt=nt -l=nt_win "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_comp.obj" "%OBJ_WIN%\kdp_pack.obj" -fe="%BIN_DIR%\KDPACKWIN.EXE" comctl32.lib shell32.lib user32.lib gdi32.lib
-    if errorlevel 1 goto :fail
-    echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
-) else (
-    where gcc >nul 2>&1
-    if %ERRORLEVEL%==0 (
-        gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\common\crc32.c -o "%OBJ_WIN%\crc32.o"
-        if errorlevel 1 goto :fail
-        gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\common\kdp_comp.c -o "%OBJ_WIN%\kdp_comp.o"
-        if errorlevel 1 goto :fail
-        gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack.c -o "%OBJ_WIN%\kdp_pack.o"
-        if errorlevel 1 goto :fail
-        gcc -O2 "%OBJ_WIN%\crc32.o" "%OBJ_WIN%\kdp_comp.o" "%OBJ_WIN%\kdp_pack.o" -o "%BIN_DIR%\KDPACKWIN.EXE" -mwindows -lcomctl32 -lshell32 -luser32 -lgdi32
-        if errorlevel 1 goto :fail
-        echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
-    ) else (
-        where cl >nul 2>&1
-        if %ERRORLEVEL%==0 (
-            cl /nologo /O2 /W3 /c /Isrc\common /Isrc\pack_win /Fo"%OBJ_WIN%\\" src\common\crc32.c src\common\kdp_comp.c src\pack_win\kdp_pack.c
-            if errorlevel 1 goto :fail
-            link /nologo /SUBSYSTEM:WINDOWS /OUT:"%BIN_DIR%\KDPACKWIN.EXE" "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_comp.obj" "%OBJ_WIN%\kdp_pack.obj" comctl32.lib shell32.lib user32.lib gdi32.lib
-            if errorlevel 1 goto :fail
-            echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
-        ) else (
-            echo FEHLER: Weder wcl386, gcc noch cl im PATH gefunden. Windows-Build fehlgeschlagen.
-            goto :fail
-        )
-    )
-)
 
+where gcc >nul 2>&1
+if not errorlevel 1 goto :win_gcc
+
+where cl >nul 2>&1
+if not errorlevel 1 goto :win_cl
+
+where wcl386 >nul 2>&1
+if not errorlevel 1 goto :win_watcom
+
+echo FEHLER: Weder gcc, cl noch wcl386 im PATH gefunden. Windows-Build fehlgeschlagen.
+goto :fail
+
+:win_gcc
+set "WIN_RES="
+if exist "src\pack_win\kdpackwin.rc" (
+    windres -Isrc\pack_win src\pack_win\kdpackwin.rc -O coff -o "%OBJ_WIN%\kdpackwin.res"
+    if errorlevel 1 goto :fail
+    set "WIN_RES=%OBJ_WIN%\kdpackwin.res"
+)
+gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\common\crc32.c -o "%OBJ_WIN%\crc32.o"
+if errorlevel 1 goto :fail
+gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\common\kdp_comp.c -o "%OBJ_WIN%\kdp_comp.o"
+if errorlevel 1 goto :fail
+gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_core.c -o "%OBJ_WIN%\kdp_pack_core.o"
+if errorlevel 1 goto :fail
+gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_ui.c -o "%OBJ_WIN%\kdp_pack_ui.o"
+if errorlevel 1 goto :fail
+gcc -O2 "%OBJ_WIN%\crc32.o" "%OBJ_WIN%\kdp_comp.o" "%OBJ_WIN%\kdp_pack_core.o" "%OBJ_WIN%\kdp_pack_ui.o" %WIN_RES% -o "%BIN_DIR%\KDPACKWIN.EXE" -mwindows -lcomctl32 -lshell32 -luser32 -lgdi32
+if errorlevel 1 goto :fail
+echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
+goto :win_done
+
+:win_cl
+set "WIN_RES="
+if exist "src\pack_win\kdpackwin.rc" (
+    rc /nologo /i src\pack_win /fo"%OBJ_WIN%\kdpackwin.res" src\pack_win\kdpackwin.rc
+    if errorlevel 1 goto :fail
+    set "WIN_RES=%OBJ_WIN%\kdpackwin.res"
+)
+cl /nologo /O2 /W3 /c /Isrc\common /Isrc\pack_win /Fo"%OBJ_WIN%\\" src\common\crc32.c src\common\kdp_comp.c src\pack_win\kdp_pack_core.c src\pack_win\kdp_pack_ui.c
+if errorlevel 1 goto :fail
+link /nologo /SUBSYSTEM:WINDOWS /OUT:"%BIN_DIR%\KDPACKWIN.EXE" "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_comp.obj" "%OBJ_WIN%\kdp_pack_core.obj" "%OBJ_WIN%\kdp_pack_ui.obj" %WIN_RES% comctl32.lib shell32.lib user32.lib gdi32.lib
+if errorlevel 1 goto :fail
+echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
+goto :win_done
+
+:win_watcom
+set "WIN_RES="
+if exist "src\pack_win\kdpackwin.rc" (
+    wrc -q -r -bt=nt -i=src\pack_win -fo="%OBJ_WIN%\kdpackwin.res" src\pack_win\kdpackwin.rc
+    if errorlevel 1 goto :fail
+    set "WIN_RES=%OBJ_WIN%\kdpackwin.res"
+)
+wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\common\crc32.c -fo="%OBJ_WIN%\crc32.obj"
+if errorlevel 1 goto :fail
+wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\common\kdp_comp.c -fo="%OBJ_WIN%\kdp_comp.obj"
+if errorlevel 1 goto :fail
+wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_core.c -fo="%OBJ_WIN%\kdp_pack_core.obj"
+if errorlevel 1 goto :fail
+wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_ui.c -fo="%OBJ_WIN%\kdp_pack_ui.obj"
+if errorlevel 1 goto :fail
+wcl386 -bt=nt -l=nt_win "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_comp.obj" "%OBJ_WIN%\kdp_pack_core.obj" "%OBJ_WIN%\kdp_pack_ui.obj" %WIN_RES% -fe="%BIN_DIR%\KDPACKWIN.EXE" comctl32.lib shell32.lib user32.lib gdi32.lib
+if errorlevel 1 goto :fail
+echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
+
+:win_done
 if /I "%~1"=="win" goto :done
 
 :build_dos
@@ -85,11 +114,11 @@ if %ERRORLEVEL% NEQ 0 (
     goto :fail
 )
 
-wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common src\common\crc32.c -fo="%OBJ_DOS%\crc32.obj"
+wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common -Isrc\unpack_dos src\common\crc32.c -fo="%OBJ_DOS%\crc32.obj"
 if errorlevel 1 goto :fail
-wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common src\common\kdp_comp.c -fo="%OBJ_DOS%\kdp_comp.obj"
+wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common -Isrc\unpack_dos src\common\kdp_comp.c -fo="%OBJ_DOS%\kdp_comp.obj"
 if errorlevel 1 goto :fail
-wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common src\unpack_dos\kdp_unpack.c -fo="%OBJ_DOS%\kdp_unpack.obj"
+wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common -Isrc\unpack_dos src\unpack_dos\kdp_unpack.c -fo="%OBJ_DOS%\kdp_unpack.obj"
 if errorlevel 1 goto :fail
 wcl -bt=dos -ms -3 -k8192 -wx "%OBJ_DOS%\crc32.obj" "%OBJ_DOS%\kdp_comp.obj" "%OBJ_DOS%\kdp_unpack.obj" -fe="%BIN_DIR%\KDPACK.EXE"
 if errorlevel 1 goto :fail
@@ -101,19 +130,4 @@ echo Raeume Build-Artefakte auf...
 if exist "build" rmdir /s /q "build"
 if exist "obj" rmdir /s /q "obj"
 if exist "bin" rmdir /s /q "bin"
-echo OK: Artefakte entfernt.
-goto :end
-
-:fail
-echo.
-echo FEHLER beim Build-Vorgang!
-exit /b 1
-
-:done
-echo.
-echo ============================================
-echo  Build abgeschlossen.
-echo ============================================
-
-:end
-endlocal
+echo OK: Artefakte entfernt
