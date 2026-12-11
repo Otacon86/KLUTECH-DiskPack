@@ -1,9 +1,13 @@
 #include "crc32.h"
 #include "kdp_format.h"
+#include "kdp_comp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+
+static unsigned char kdp_io_buf[KDP_IO_BUF_SIZE];
+static unsigned char kdp_decomp_buf[KDP_COMP_BLOCK_SIZE];
 
 #if defined(_MSC_VER) || defined(__WATCOMC__) || defined(__MINGW32__)
 #include <direct.h>
@@ -120,6 +124,9 @@ static int open_specific_chunk(ChunkReader *cr, unsigned long idx, int allow_pro
 static int cr_init(ChunkReader *cr, const char *first_chunk_path) {
     size_t len;
     const char *dot;
+    const char *slash1;
+    const char *slash2;
+    const char *last_sep;
 
     memset(cr, 0, sizeof(*cr));
     len = strlen(first_chunk_path);
@@ -127,8 +134,11 @@ static int cr_init(ChunkReader *cr, const char *first_chunk_path) {
         return 0;
     }
 
+    slash1 = strrchr(first_chunk_path, '\\');
+    slash2 = strrchr(first_chunk_path, '/');
+    last_sep = (slash1 > slash2) ? slash1 : slash2;
     dot = strrchr(first_chunk_path, '.');
-    if (dot != NULL && dot > first_chunk_path) {
+    if (dot != NULL && dot > first_chunk_path && (last_sep == NULL || dot > last_sep)) {
         size_t prefix_len = (size_t)(dot - first_chunk_path);
         if (prefix_len >= sizeof(cr->base_prefix)) {
             return 0;
@@ -154,7 +164,8 @@ static size_t cr_read_bytes(ChunkReader *cr, unsigned char *dst, size_t len) {
     size_t total_read = 0;
 
     while (total_read < len) {
-        size_t avail_in_chunk;
+        unsigned long avail_in_chunk;
+        unsigned long rem_req;
         size_t want;
         size_t got;
 
@@ -164,13 +175,20 @@ static size_t cr_read_bytes(ChunkReader *cr, unsigned char *dst, size_t len) {
             }
         }
 
-        avail_in_chunk = (size_t)(cr->chunk_size - cr->chunk_offset);
-        want = len - total_read;
-        if (want > avail_in_chunk) {
-            want = avail_in_chunk;
+        avail_in_chunk = cr->chunk_size - cr->chunk_offset;
+        rem_req = (unsigned long)(len - total_read);
+        if (rem_req > (unsigned long)KDP_IO_BUF_SIZE) {
+            rem_req = (unsigned long)KDP_IO_BUF_SIZE;
         }
-        if (want > KDP_IO_BUF_SIZE) {
-            want = KDP_IO_BUF_SIZE;
+        if (rem_req > avail_in_chunk) {
+            rem_req = avail_in_chunk;
+        }
+        want = (size_t)rem_req;
+        if (want == 0) {
+            if (!open_specific_chunk(cr, cr->chunk_index + 1UL, 1)) {
+                break;
+            }
+            continue;
         }
 
         got = fread(dst + total_read, 1, want, cr->fp);
@@ -248,7 +266,6 @@ static int verify_unpacked_data(const char *dest_root, const UnpackRecord *recs,
                                 unsigned long rec_count, uint32_t expected_total_crc) {
     unsigned long i;
     uint32_t running_total_crc = kdp_crc32_init();
-    unsigned char buf[KDP_IO_BUF_SIZE];
     int all_ok = 1;
 
     printf("\nPruefe entpackte Daten (CRC32)...\n");
@@ -273,9 +290,9 @@ static int verify_unpacked_data(const char *dest_root, const UnpackRecord *recs,
         }
 
         fcrc = kdp_crc32_init();
-        while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
-            fcrc = kdp_crc32_update(fcrc, buf, n);
-            running_total_crc = kdp_crc32_update(running_total_crc, buf, n);
+        while ((n = fread(kdp_io_buf, 1, sizeof(kdp_io_buf), fp)) > 0) {
+            fcrc = kdp_crc32_update(fcrc, kdp_io_buf, n);
+            running_total_crc = kdp_crc32_update(running_total_crc, kdp_io_buf, n);
             bytes_read += (unsigned long)n;
         }
         fclose(fp);
@@ -316,7 +333,7 @@ int main(int argc, char **argv) {
     unsigned long i;
     unsigned long done_raw = 0UL;
     int last_pct = -1;
-    unsigned char buf[KDP_IO_BUF_SIZE];
+    int verify_ok = 0;
 
     if (argc < 3) {
         printf("KLUTECH-DiskPack MS-DOS 6.00 Entpacker (Autor: Otacon86, Open Source)\n");
@@ -340,6 +357,15 @@ int main(int argc, char **argv) {
         cr_close(&cr);
         return 1;
     }
+
+    if (hdr.mode != (uint16_t)KDP_MODE_RAW && hdr.mode != (uint16_t)KDP_MODE_COMPRESSED) {
+        printf("Fehler: Unbekannter Archiv-Modus (%u).\n", (unsigned int)hdr.mode);
+        cr_close(&cr);
+        return 1;
+    }
+
+    printf("Archiv-Modus: %s\n",
+           (hdr.mode == (uint16_t)KDP_MODE_COMPRESSED) ? "Datenkompression (KDP-LZSS)" : "RAW (unkomprimiert)");
 
     if (hdr.chunk_size >= 4096UL) {
         cr.chunk_size = hdr.chunk_size;
@@ -388,24 +414,86 @@ int main(int argc, char **argv) {
                 return 1;
             }
 
-            while (rem_file > 0UL) {
-                size_t want = sizeof(buf);
-                size_t got;
-                if ((unsigned long)want > rem_file) {
-                    want = (size_t)rem_file;
+            if (hdr.mode == (uint16_t)KDP_MODE_COMPRESSED) {
+                while (rem_file > 0UL) {
+                    kdp_comp_block_t blk;
+                    if (cr_read_bytes(&cr, (unsigned char *)&blk, sizeof(blk)) != sizeof(blk)) {
+                        printf("\nFehler: Unerwartetes Ende beim Block-Header von %s\n", ent.name);
+                        fclose(out_fp);
+                        if (recs) free(recs);
+                        cr_close(&cr);
+                        return 1;
+                    }
+                    if (blk.raw_len == 0U || blk.raw_len > KDP_COMP_BLOCK_SIZE ||
+                        (unsigned long)blk.raw_len > rem_file ||
+                        blk.comp_len == 0U || blk.comp_len > blk.raw_len) {
+                        printf("\nFehler: Ungueltiger Kompressionsblock bei %s\n", ent.name);
+                        fclose(out_fp);
+                        if (recs) free(recs);
+                        cr_close(&cr);
+                        return 1;
+                    }
+                    if (cr_read_bytes(&cr, kdp_io_buf, (size_t)blk.comp_len) != (size_t)blk.comp_len) {
+                        printf("\nFehler: Unerwartetes Ende bei Kompressionsdaten von %s\n", ent.name);
+                        fclose(out_fp);
+                        if (recs) free(recs);
+                        cr_close(&cr);
+                        return 1;
+                    }
+                    if (blk.comp_len == blk.raw_len) {
+                        if (fwrite(kdp_io_buf, 1, (size_t)blk.raw_len, out_fp) != (size_t)blk.raw_len) {
+                            printf("\nFehler: Schreibfehler bei %s\n", ent.name);
+                            fclose(out_fp);
+                            if (recs) free(recs);
+                            cr_close(&cr);
+                            return 1;
+                        }
+                    } else {
+                        if (!kdp_comp_decompress_block(kdp_io_buf, blk.comp_len, kdp_decomp_buf, blk.raw_len)) {
+                            printf("\nFehler: Dekompression fehlgeschlagen bei %s\n", ent.name);
+                            fclose(out_fp);
+                            if (recs) free(recs);
+                            cr_close(&cr);
+                            return 1;
+                        }
+                        if (fwrite(kdp_decomp_buf, 1, (size_t)blk.raw_len, out_fp) != (size_t)blk.raw_len) {
+                            printf("\nFehler: Schreibfehler bei %s\n", ent.name);
+                            fclose(out_fp);
+                            if (recs) free(recs);
+                            cr_close(&cr);
+                            return 1;
+                        }
+                    }
+                    rem_file -= (unsigned long)blk.raw_len;
+                    done_raw += (unsigned long)blk.raw_len;
+                    kdp_progress_dos("Entpacken", done_raw, (unsigned long)hdr.total_size, &last_pct);
                 }
-                got = cr_read_bytes(&cr, buf, want);
-                if (got == 0) {
-                    printf("\nFehler: Unerwartetes Ende beim Lesen von %s\n", ent.name);
-                    fclose(out_fp);
-                    if (recs) free(recs);
-                    cr_close(&cr);
-                    return 1;
+            } else {
+                while (rem_file > 0UL) {
+                    size_t want = sizeof(kdp_io_buf);
+                    size_t got;
+                    if ((unsigned long)want > rem_file) {
+                        want = (size_t)rem_file;
+                    }
+                    got = cr_read_bytes(&cr, kdp_io_buf, want);
+                    if (got == 0) {
+                        printf("\nFehler: Unerwartetes Ende beim Lesen von %s\n", ent.name);
+                        fclose(out_fp);
+                        if (recs) free(recs);
+                        cr_close(&cr);
+                        return 1;
+                    }
+                    if (fwrite(kdp_io_buf, 1, got, out_fp) != got) {
+                        printf("\nFehler: Schreibfehler bei %s\n", ent.name);
+                        fclose(out_fp);
+                        if (recs) free(recs);
+                        cr_close(&cr);
+                        return 1;
+                    }
+                    rem_file -= (unsigned long)got;
+                    done_raw += (unsigned long)got;
+                    kdp_progress_dos("Entpacken", done_raw, (unsigned long)hdr.total_size, &last_pct);
                 }
-                fwrite(buf, 1, got, out_fp);
-                rem_file -= (unsigned long)got;
-                done_raw += (unsigned long)got;
-                kdp_progress_dos("Entpacken", done_raw, (unsigned long)hdr.total_size, &last_pct);
             }
             fclose(out_fp);
         }
@@ -414,11 +502,12 @@ int main(int argc, char **argv) {
     cr_close(&cr);
     kdp_progress_dos("Entpacken", done_raw, (unsigned long)hdr.total_size, &last_pct);
 
-    verify_unpacked_data(argv[2], recs, (unsigned long)hdr.entry_count, (uint32_t)hdr.total_crc);
-
-    if (recs) free(recs);
-    printf("\nFertig.\n");
-    return 0;
+    {
+        int verify_ok = verify_unpacked_data(argv[2], recs, (unsigned long)hdr.entry_count, (uint32_t)hdr.total_crc);
+        if (recs) free(recs);
+        printf("\nFertig.\n");
+        return verify_ok ? 0 : 1;
+    }
 }
 
 

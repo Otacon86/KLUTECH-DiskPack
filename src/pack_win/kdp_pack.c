@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "kdp_format.h"
+#include "kdp_comp.h"
 #include "crc32.h"
 
 #define IDC_SRC_EDIT        101
@@ -23,6 +24,8 @@
 #define IDC_PROGRESS_BAR    111
 #define IDC_STATUS_LBL      112
 #define IDC_START_BTN       113
+#define IDC_RADIO_RAW       114
+#define IDC_RADIO_COMP      115
 
 typedef struct {
     char     rel_path[KDP_MAX_PATH_83];
@@ -224,17 +227,22 @@ static void pump_ui_messages(void) {
 }
 
 static int pack_archive_process(const char *src_dir, const char *dst_prefix, uint32_t chunk_size,
-                                HWND hwnd_progress, HWND hwnd_status) {
+                                uint16_t mode, HWND hwnd_progress, HWND hwnd_status) {
     EntryList list;
     ChunkWriter cw;
     kdp_header_t hdr;
     uint32_t running_total_crc;
     unsigned long i;
     unsigned long done_bytes = 0UL;
+    unsigned long compressed_bytes = 0UL;
     char first_chunk_path[MAX_PATH + 16];
     char clean_prefix[MAX_PATH];
     FILE *fp_hdr;
     int last_pct = -1;
+
+    if (mode != KDP_MODE_RAW && mode != KDP_MODE_COMPRESSED) {
+        mode = KDP_MODE_RAW;
+    }
 
     memset(&list, 0, sizeof(list));
 
@@ -263,7 +271,8 @@ static int pack_archive_process(const char *src_dir, const char *dst_prefix, uin
     }
 
     if (hwnd_status) {
-        SetWindowTextA(hwnd_status, "Erstelle Archiv-Chunks...");
+        SetWindowTextA(hwnd_status,
+            (mode == KDP_MODE_COMPRESSED) ? "Erstelle komprimierte Archiv-Chunks..." : "Erstelle Archiv-Chunks (RAW)...");
         pump_ui_messages();
     }
 
@@ -276,6 +285,7 @@ static int pack_archive_process(const char *src_dir, const char *dst_prefix, uin
     memset(&hdr, 0, sizeof(hdr));
     memcpy(hdr.magic, KDP_MAGIC, 4);
     hdr.version = (uint16_t)KDP_VERSION;
+    hdr.mode = mode;
     hdr.chunk_size = chunk_size;
     hdr.total_size = list.total_data_bytes;
     hdr.total_crc = 0UL;
@@ -306,7 +316,8 @@ static int pack_archive_process(const char *src_dir, const char *dst_prefix, uin
 
         if (!(list.items[i].flags & KDP_FLAG_DIR) && list.items[i].size > 0) {
             FILE *in_fp = fopen(list.items[i].full_path, "rb");
-            unsigned char buf[KDP_IO_BUF_SIZE];
+            unsigned char buf[KDP_COMP_BLOCK_SIZE];
+            unsigned char comp_buf[KDP_COMP_BLOCK_SIZE];
             size_t n;
 
             if (in_fp == NULL) {
@@ -316,24 +327,64 @@ static int pack_archive_process(const char *src_dir, const char *dst_prefix, uin
             }
 
             while ((n = fread(buf, 1, sizeof(buf), in_fp)) > 0) {
+                /* CRC32 immer ueber die originalen unkomprimierten Nutzdaten */
                 running_total_crc = kdp_crc32_update(running_total_crc, buf, n);
-                if (!cw_write_bytes(&cw, buf, n)) {
-                    fclose(in_fp);
-                    cw_close(&cw);
-                    free(list.items);
-                    return 0;
+
+                if (mode == KDP_MODE_COMPRESSED) {
+                    kdp_comp_block_t blk;
+                    uint16_t clen = kdp_comp_compress_block(buf, (uint16_t)n, comp_buf, (uint16_t)n);
+                    blk.raw_len = (uint16_t)n;
+                    if (clen > 0U && clen < (uint16_t)n) {
+                        blk.comp_len = clen;
+                        if (!cw_write_bytes(&cw, &blk, sizeof(blk)) ||
+                            !cw_write_bytes(&cw, comp_buf, (size_t)clen)) {
+                            fclose(in_fp);
+                            cw_close(&cw);
+                            free(list.items);
+                            return 0;
+                        }
+                        compressed_bytes += (unsigned long)sizeof(blk) + (unsigned long)clen;
+                    } else {
+                        blk.comp_len = (uint16_t)n;
+                        if (!cw_write_bytes(&cw, &blk, sizeof(blk)) ||
+                            !cw_write_bytes(&cw, buf, n)) {
+                            fclose(in_fp);
+                            cw_close(&cw);
+                            free(list.items);
+                            return 0;
+                        }
+                        compressed_bytes += (unsigned long)sizeof(blk) + (unsigned long)n;
+                    }
+                } else {
+                    if (!cw_write_bytes(&cw, buf, n)) {
+                        fclose(in_fp);
+                        cw_close(&cw);
+                        free(list.items);
+                        return 0;
+                    }
+                    compressed_bytes += (unsigned long)n;
                 }
+
                 done_bytes += (unsigned long)n;
                 if (list.total_data_bytes > 0) {
-                    int pct = (int)((done_bytes * 100UL) / list.total_data_bytes);
-                    if (pct > 100) pct = 100;
+                    unsigned long pct_ul;
+                    int pct;
+                    if (done_bytes >= list.total_data_bytes) {
+                        pct_ul = 100UL;
+                    } else if (list.total_data_bytes <= 42949672UL) {
+                        pct_ul = (done_bytes * 100UL) / list.total_data_bytes;
+                    } else {
+                        pct_ul = ((done_bytes / 1024UL) * 100UL) / (list.total_data_bytes / 1024UL);
+                        if (pct_ul > 100UL) pct_ul = 100UL;
+                    }
+                    pct = (int)pct_ul;
                     if (pct != last_pct) {
                         last_pct = pct;
                         if (hwnd_progress) {
                             SendMessageA(hwnd_progress, PBM_SETPOS, (WPARAM)pct, 0);
                         }
                         if (hwnd_status) {
-                            char smsg[128];
+                            char smsg[160];
                             sprintf(smsg, "Verpacke: %s (%d%%)", list.items[i].rel_path, pct);
                             SetWindowTextA(hwnd_status, smsg);
                         }
@@ -361,9 +412,19 @@ static int pack_archive_process(const char *src_dir, const char *dst_prefix, uin
         SendMessageA(hwnd_progress, PBM_SETPOS, 100, 0);
     }
     if (hwnd_status) {
-        char smsg[160];
+        char smsg[180];
         unsigned long total_parts = cw.current_chunk_idx + 1UL;
-        sprintf(smsg, "Fertig! %lu Teil(e) (.000 bis .%03lu) erstellt.", total_parts, cw.current_chunk_idx);
+        if (mode == KDP_MODE_COMPRESSED && list.total_data_bytes > 0UL) {
+            unsigned long ratio = (compressed_bytes * 100UL) / list.total_data_bytes;
+            if (list.total_data_bytes > 42949672UL) {
+                ratio = ((compressed_bytes / 1024UL) * 100UL) / (list.total_data_bytes / 1024UL);
+            }
+            sprintf(smsg, "Fertig! %lu Teil(e) (.000 bis .%03lu) | Komprimiert: %lu%%",
+                    total_parts, cw.current_chunk_idx, ratio);
+        } else {
+            sprintf(smsg, "Fertig! %lu Teil(e) (.000 bis .%03lu) | Modus: RAW.",
+                    total_parts, cw.current_chunk_idx);
+        }
         SetWindowTextA(hwnd_status, smsg);
         pump_ui_messages();
     }
@@ -415,6 +476,13 @@ static void browse_save_target(HWND hwnd_owner, HWND hwnd_edit) {
     }
 }
 
+static uint16_t get_selected_mode(HWND hwnd) {
+    if (IsDlgButtonChecked(hwnd, IDC_RADIO_COMP) == BST_CHECKED) {
+        return KDP_MODE_COMPRESSED;
+    }
+    return KDP_MODE_RAW;
+}
+
 static uint32_t get_selected_chunk_size(HWND hwnd) {
     if (IsDlgButtonChecked(hwnd, IDC_RADIO_720) == BST_CHECKED) {
         return KDP_CHUNK_720K;
@@ -458,8 +526,13 @@ static void update_estimate_display(HWND hwnd) {
 
     if (est_chunks > 0) {
         unsigned long last_idx = est_chunks - 1UL;
-        sprintf(text, "Geschaetzte Teile: %lu (.000 bis .%03lu) | %lu Eintraege, %.2f MB",
-                est_chunks, last_idx, list.count, (double)list.total_data_bytes / (1024.0 * 1024.0));
+        if (get_selected_mode(hwnd) == KDP_MODE_COMPRESSED) {
+            sprintf(text, "Max. Teile (unkompr.): %lu (.000 bis .%03lu) | %lu Eintr., %.2f MB (Kompr. aktiv)",
+                    est_chunks, last_idx, list.count, (double)list.total_data_bytes / (1024.0 * 1024.0));
+        } else {
+            sprintf(text, "Geschaetzte Teile: %lu (.000 bis .%03lu) | %lu Eintraege, %.2f MB",
+                    est_chunks, last_idx, list.count, (double)list.total_data_bytes / (1024.0 * 1024.0));
+        }
     } else {
         strcpy(text, "Geschaetzte Teile: 0");
     }
@@ -501,46 +574,59 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                     404, 92, 92, 24, hwnd, (HMENU)IDC_DST_BTN, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
+            hCtrl = CreateWindowExA(0, "BUTTON", "Pack-Modus / Kompression", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+                                    16, 128, 480, 52, hwnd, NULL, NULL, NULL);
+            SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
+
+            hCtrl = CreateWindowExA(0, "BUTTON", "RAW (unkomprimiert)", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
+                                    28, 148, 200, 20, hwnd, (HMENU)IDC_RADIO_RAW, NULL, NULL);
+            SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
+            CheckDlgButton(hwnd, IDC_RADIO_RAW, BST_CHECKED);
+
+            hCtrl = CreateWindowExA(0, "BUTTON", "Datenkompression", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+                                    260, 148, 200, 20, hwnd, (HMENU)IDC_RADIO_COMP, NULL, NULL);
+            SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
+
             hCtrl = CreateWindowExA(0, "BUTTON", "Diskettenformat / Chunk-Groesse", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-                                    16, 128, 480, 118, hwnd, NULL, NULL, NULL);
+                                    16, 188, 480, 118, hwnd, NULL, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(0, "BUTTON", "1440 KiB (3,5\" HD, Standard)", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
-                                    28, 150, 220, 20, hwnd, (HMENU)IDC_RADIO_1440, NULL, NULL);
+                                    28, 210, 220, 20, hwnd, (HMENU)IDC_RADIO_1440, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
             CheckDlgButton(hwnd, IDC_RADIO_1440, BST_CHECKED);
 
             hCtrl = CreateWindowExA(0, "BUTTON", "720 KiB (3,5\" DD)", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                    28, 174, 220, 20, hwnd, (HMENU)IDC_RADIO_720, NULL, NULL);
+                                    28, 234, 220, 20, hwnd, (HMENU)IDC_RADIO_720, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(0, "BUTTON", "1200 KiB (5,25\" HD)", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                    260, 150, 220, 20, hwnd, (HMENU)IDC_RADIO_1200, NULL, NULL);
+                                    260, 210, 220, 20, hwnd, (HMENU)IDC_RADIO_1200, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(0, "BUTTON", "Eigene Groesse (KiB):", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                    260, 174, 140, 20, hwnd, (HMENU)IDC_RADIO_CUSTOM, NULL, NULL);
+                                    260, 234, 140, 20, hwnd, (HMENU)IDC_RADIO_CUSTOM, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "1440", WS_CHILD | WS_VISIBLE | ES_NUMBER,
-                                    404, 172, 76, 22, hwnd, (HMENU)IDC_CUSTOM_EDIT, NULL, NULL);
+                                    404, 232, 76, 22, hwnd, (HMENU)IDC_CUSTOM_EDIT, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(0, "STATIC", "Geschaetzte Teile: -", WS_CHILD | WS_VISIBLE,
-                                    28, 212, 456, 20, hwnd, (HMENU)IDC_ESTIMATE_LBL, NULL, NULL);
+                                    28, 272, 456, 20, hwnd, (HMENU)IDC_ESTIMATE_LBL, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(0, PROGRESS_CLASSA, NULL, WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-                                    16, 260, 480, 24, hwnd, (HMENU)IDC_PROGRESS_BAR, NULL, NULL);
+                                    16, 320, 480, 24, hwnd, (HMENU)IDC_PROGRESS_BAR, NULL, NULL);
             SendMessageA(hCtrl, PBM_SETRANGE32, 0, 100);
             SendMessageA(hCtrl, PBM_SETPOS, 0, 0);
 
             hCtrl = CreateWindowExA(0, "STATIC", "Bereit.", WS_CHILD | WS_VISIBLE,
-                                    16, 294, 480, 20, hwnd, (HMENU)IDC_STATUS_LBL, NULL, NULL);
+                                    16, 354, 480, 20, hwnd, (HMENU)IDC_STATUS_LBL, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
 
             hCtrl = CreateWindowExA(0, "BUTTON", "Packen starten", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                    180, 328, 150, 32, hwnd, (HMENU)IDC_START_BTN, NULL, NULL);
+                                    180, 386, 150, 32, hwnd, (HMENU)IDC_START_BTN, NULL, NULL);
             SendMessageA(hCtrl, WM_SETFONT, (WPARAM)hFont, TRUE);
             return 0;
         }
@@ -557,16 +643,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             } else if ((wmId == IDC_SRC_EDIT || wmId == IDC_CUSTOM_EDIT) && wmEvent == EN_CHANGE) {
                 update_estimate_display(hwnd);
             } else if ((wmId == IDC_RADIO_1440 || wmId == IDC_RADIO_720 ||
-                        wmId == IDC_RADIO_1200 || wmId == IDC_RADIO_CUSTOM) && wmEvent == BN_CLICKED) {
+                        wmId == IDC_RADIO_1200 || wmId == IDC_RADIO_CUSTOM ||
+                        wmId == IDC_RADIO_RAW || wmId == IDC_RADIO_COMP) && wmEvent == BN_CLICKED) {
                 update_estimate_display(hwnd);
             } else if (wmId == IDC_START_BTN && wmEvent == BN_CLICKED) {
                 char src[MAX_PATH];
                 char dst[MAX_PATH];
                 uint32_t csize;
+                uint16_t mode;
 
                 GetWindowTextA(GetDlgItem(hwnd, IDC_SRC_EDIT), src, sizeof(src));
                 GetWindowTextA(GetDlgItem(hwnd, IDC_DST_EDIT), dst, sizeof(dst));
                 csize = get_selected_chunk_size(hwnd);
+                mode = get_selected_mode(hwnd);
 
                 if (src[0] == '\0' || dst[0] == '\0') {
                     MessageBoxA(hwnd, "Bitte Startordner und Zielarchiv angeben!", "KLUTECH-DiskPack", MB_ICONWARNING);
@@ -576,7 +665,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 EnableWindow(GetDlgItem(hwnd, IDC_START_BTN), FALSE);
                 SendMessageA(GetDlgItem(hwnd, IDC_PROGRESS_BAR), PBM_SETPOS, 0, 0);
 
-                if (pack_archive_process(src, dst, csize,
+                if (pack_archive_process(src, dst, csize, mode,
                                          GetDlgItem(hwnd, IDC_PROGRESS_BAR),
                                          GetDlgItem(hwnd, IDC_STATUS_LBL))) {
                     MessageBoxA(hwnd, "Archiv erfolgreich gepackt!", "KLUTECH-DiskPack", MB_ICONINFORMATION);
@@ -635,11 +724,29 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     argc_cli = parse_cli_args(lpCmdLine, cli_args, 4);
     if (argc_cli >= 2) {
         uint32_t csize = KDP_CHUNK_1440K;
-        if (argc_cli >= 3) {
-            unsigned long kib = strtoul(cli_args[2], NULL, 10);
-            if (kib >= 1UL) csize = (uint32_t)(kib * 1024UL);
+        uint16_t mode = KDP_MODE_RAW;
+        int a;
+
+        for (a = 2; a < argc_cli; a++) {
+            if (_stricmp(cli_args[a], "comp") == 0 ||
+                _stricmp(cli_args[a], "-comp") == 0 ||
+                _stricmp(cli_args[a], "/comp") == 0 ||
+                _stricmp(cli_args[a], "1") == 0) {
+                mode = KDP_MODE_COMPRESSED;
+            } else if (_stricmp(cli_args[a], "raw") == 0 ||
+                       _stricmp(cli_args[a], "-raw") == 0 ||
+                       _stricmp(cli_args[a], "/raw") == 0 ||
+                       _stricmp(cli_args[a], "0") == 0) {
+                mode = KDP_MODE_RAW;
+            } else {
+                unsigned long kib = strtoul(cli_args[a], NULL, 10);
+                if (kib >= 1UL) {
+                    csize = (uint32_t)(kib * 1024UL);
+                }
+            }
         }
-        if (pack_archive_process(cli_args[0], cli_args[1], csize, NULL, NULL)) {
+
+        if (pack_archive_process(cli_args[0], cli_args[1], csize, mode, NULL, NULL)) {
             return 0;
         }
         return 1;
@@ -663,7 +770,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     hwnd = CreateWindowExA(0, "KDPACKWIN_CLASS", "KLUTECH-DiskPack Packer (Win32)",
                            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                           CW_USEDEFAULT, CW_USEDEFAULT, 526, 412,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 526, 470,
                            NULL, NULL, hInstance, NULL);
     if (hwnd == NULL) {
         return 1;
