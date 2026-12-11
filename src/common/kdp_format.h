@@ -8,9 +8,9 @@
 #define KDP_MODE_RAW        0U
 #define KDP_MODE_COMPRESSED 1U
 
-#define KDP_CHUNK_720K      737280UL  /* 720 * 1024 Bytes */
-#define KDP_CHUNK_1200K     1228800UL /* 1200 * 1024 Bytes */
-#define KDP_CHUNK_1440K     1474560UL /* 1440 * 1024 Bytes */
+#define KDP_CHUNK_720K      716800UL  /* 720 KB mit Puffer fuer FAT12 */
+#define KDP_CHUNK_1200K     1200128UL /* 1.2 MB mit Puffer fuer FAT12 */
+#define KDP_CHUNK_1440K     1433600UL /* 1.44 MB mit Puffer fuer FAT12 */
 #define KDP_IO_BUF_SIZE     4096U
 #define KDP_COMP_BLOCK_SIZE 4096U
 #define KDP_MAX_PATH_83     108
@@ -49,3 +49,4 @@ typedef struct {
 #endif
 
 #endif
+

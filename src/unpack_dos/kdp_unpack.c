@@ -120,7 +120,6 @@ static int open_specific_chunk(ChunkReader *cr, unsigned long idx, int allow_pro
     }
 }
 
-
 static int cr_init(ChunkReader *cr, const char *first_chunk_path) {
     size_t len;
     const char *dot;
@@ -261,7 +260,6 @@ static void build_dest_file_path(const char *dest_root, const char *rel_path, ch
     (void)cap;
 }
 
-
 static int verify_unpacked_data(const char *dest_root, const UnpackRecord *recs,
                                 unsigned long rec_count, uint32_t expected_total_crc) {
     unsigned long i;
@@ -333,7 +331,6 @@ int main(int argc, char **argv) {
     unsigned long i;
     unsigned long done_raw = 0UL;
     int last_pct = -1;
-    int verify_ok = 0;
 
     if (argc < 3) {
         printf("KLUTECH-DiskPack MS-DOS 6.00 Entpacker (Autor: Otacon86, Open Source)\n");
@@ -508,6 +505,6 @@ int main(int argc, char **argv) {
         printf("\nFertig.\n");
         return verify_ok ? 0 : 1;
     }
+
+
 }
-
-

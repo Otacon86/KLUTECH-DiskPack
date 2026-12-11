@@ -64,6 +64,7 @@ gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_ui.c 
 if errorlevel 1 goto :fail
 gcc -O2 "%OBJ_WIN%\crc32.o" "%OBJ_WIN%\kdp_comp.o" "%OBJ_WIN%\kdp_pack_core.o" "%OBJ_WIN%\kdp_pack_ui.o" %WIN_RES% -o "%BIN_DIR%\KDPACKWIN.EXE" -mwindows -lcomctl32 -lshell32 -luser32 -lgdi32
 if errorlevel 1 goto :fail
+call :collect_err "%OBJ_WIN%"
 echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
 goto :win_done
 
@@ -78,6 +79,7 @@ cl /nologo /O2 /W3 /c /Isrc\common /Isrc\pack_win /Fo"%OBJ_WIN%\\" src\common\cr
 if errorlevel 1 goto :fail
 link /nologo /SUBSYSTEM:WINDOWS /OUT:"%BIN_DIR%\KDPACKWIN.EXE" "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_comp.obj" "%OBJ_WIN%\kdp_pack_core.obj" "%OBJ_WIN%\kdp_pack_ui.obj" %WIN_RES% comctl32.lib shell32.lib user32.lib gdi32.lib
 if errorlevel 1 goto :fail
+call :collect_err "%OBJ_WIN%"
 echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
 goto :win_done
 
@@ -98,6 +100,7 @@ wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_ui.
 if errorlevel 1 goto :fail
 wcl386 -bt=nt -l=nt_win "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_comp.obj" "%OBJ_WIN%\kdp_pack_core.obj" "%OBJ_WIN%\kdp_pack_ui.obj" %WIN_RES% -fe="%BIN_DIR%\KDPACKWIN.EXE" comctl32.lib shell32.lib user32.lib gdi32.lib
 if errorlevel 1 goto :fail
+call :collect_err "%OBJ_WIN%"
 echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
 
 :win_done
@@ -122,12 +125,34 @@ wcl -bt=dos -ms -3 -k8192 -wx -DKDP_DECOMPRESS_ONLY -c -Isrc\common -Isrc\unpack
 if errorlevel 1 goto :fail
 wcl -bt=dos -ms -3 -k8192 -wx "%OBJ_DOS%\crc32.obj" "%OBJ_DOS%\kdp_comp.obj" "%OBJ_DOS%\kdp_unpack.obj" -fe="%BIN_DIR%\KDPACK.EXE"
 if errorlevel 1 goto :fail
+call :collect_err "%OBJ_DOS%"
 echo OK: %BIN_DIR%\KDPACK.EXE erstellt.
 goto :done
+
+:collect_err
+if exist "*.err" move /y "*.err" "%~1\" >nul 2>&1
+exit /b 0
 
 :clean
 echo Raeume Build-Artefakte auf...
 if exist "build" rmdir /s /q "build"
 if exist "obj" rmdir /s /q "obj"
 if exist "bin" rmdir /s /q "bin"
-echo OK: Artefakte entfernt
+if exist "*.err" del /q "*.err"
+echo OK: Artefakte entfernt.
+goto :end
+
+:fail
+call :collect_err "%OBJ_WIN%"
+echo.
+echo FEHLER beim Build-Vorgang!
+exit /b 1
+
+:done
+echo.
+echo ============================================
+echo  Build abgeschlossen.
+echo ============================================
+
+:end
+endlocal

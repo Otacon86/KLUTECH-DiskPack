@@ -14,26 +14,18 @@
  * Kern des KLUTECH-DiskPack Packers (Win32).
  * - Rekursiver Ordner-Scan mit CRC32-Berechnung pro Datei
  * - Archiv- und Chunk-Erstellung: NAME.000 bis NAME.00x
- *   (Standard-Chunk-Groesse: 1474560 Bytes = 1440 * 1024)
  * - Modus aus kdp_format.h: KDP_MODE_RAW (0) vs. KDP_MODE_COMPRESSED (1)
  *   mit Kompression ueber kdp_comp.h
  * - Streifenweises Lesen/Schreiben mit kleinen Puffern (KDP_IO_BUF_SIZE = 4096)
- * - CRC32-Pruefsumme ueber alle unkomprimierten Nutzdaten (crc32.h, unsigned long)
- *
- * Keine Win32-UI-Elemente. Fortschritt/Status wird ueber einen Callback
- * (kdp_pack_progress_cb) zur UI-Schicht zurueckgemeldet.
+ * - CRC32-Pruefsumme ueber alle unkomprimierten Nutzdaten (crc32.h)
  */
 
-/* ------------------------------------------------------------------ */
-/* Chunk-Schreiber: schreibt streifenweise in NAME.000, NAME.001, ... */
-/* ------------------------------------------------------------------ */
-
 typedef struct {
-    char          prefix[MAX_PATH];    /* Basisname ohne .000-Endung */
-    uint32_t      chunk_size;          /* Max. Bytes pro Chunk */
-    unsigned long current_chunk_idx;   /* Aktueller Chunk-Index (0-basiert) */
+    char          prefix[MAX_PATH];      /* Basisname ohne .000-Endung */
+    uint32_t      chunk_size;            /* Max. Bytes pro Chunk */
+    unsigned long current_chunk_idx;     /* Aktueller Chunk-Index (0-basiert) */
     unsigned long current_chunk_written; /* Bereits geschriebene Bytes im aktuellen Chunk */
-    FILE         *fp;                  /* Geoffnete Chunk-Datei */
+    FILE         *fp;                    /* Geoffnete Chunk-Datei */
 } ChunkWriter;
 
 static void cw_build_filename(const char *prefix, unsigned long idx, char *out, size_t cap) {
@@ -64,6 +56,7 @@ static int cw_open_next_chunk(ChunkWriter *cw) {
 static int cw_init(ChunkWriter *cw, const char *prefix, uint32_t chunk_size) {
     memset(cw, 0, sizeof(*cw));
     strncpy(cw->prefix, prefix, sizeof(cw->prefix) - 1);
+    cw->prefix[sizeof(cw->prefix) - 1] = '\0';
     cw->chunk_size = chunk_size;
     cw->current_chunk_idx = 0UL;
     return cw_open_next_chunk(cw);
@@ -110,12 +103,18 @@ static void cw_close(ChunkWriter *cw) {
     }
 }
 
-/* Vorwärtsdeklaration (wird im Ordner-Scan vor der eigentlichen Definition benötigt) */
-static uint32_t compute_file_crc(const char *path);
-
-/* ------------------------------------------------------------------ */
-/* Eintrags-Liste                                                     */
-/* ------------------------------------------------------------------ */
+static uint32_t compute_file_crc(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    uint32_t crc = kdp_crc32_init();
+    unsigned char buf[KDP_IO_BUF_SIZE];
+    size_t n;
+    if (fp == NULL) return 0;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        crc = kdp_crc32_update(crc, buf, n);
+    }
+    fclose(fp);
+    return kdp_crc32_final(crc);
+}
 
 static int entry_list_add(EntryList *list, const char *rel, const char *full,
                           uint32_t size, uint32_t crc, uint16_t flags) {
@@ -139,10 +138,6 @@ static int entry_list_add(EntryList *list, const char *rel, const char *full,
     }
     return 1;
 }
-
-/* ------------------------------------------------------------------ */
-/* Rekursiver Ordner-Scan (Win32 FindFirstFileA/FindNextFileA)        */
-/* ------------------------------------------------------------------ */
 
 static int scan_directory_recursive(const char *root, const char *rel, EntryList *list) {
     char search_pattern[MAX_PATH];
@@ -207,10 +202,6 @@ void kdp_pack_entry_list_free(EntryList *list) {
     list->total_data_bytes = 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* Schätzung der Chunk-Anzahl                                         */
-/* ------------------------------------------------------------------ */
-
 unsigned long kdp_pack_estimate_chunks(uint32_t total_data_bytes, unsigned long entry_count,
                                        uint32_t chunk_size) {
     uint32_t total_stream;
@@ -220,10 +211,6 @@ unsigned long kdp_pack_estimate_chunks(uint32_t total_data_bytes, unsigned long 
                    total_data_bytes;
     return (unsigned long)((total_stream + chunk_size - 1UL) / chunk_size);
 }
-
-/* ------------------------------------------------------------------ */
-/* Archiv-Erstellung (Kern, ohne UI)                                  */
-/* ------------------------------------------------------------------ */
 
 int kdp_pack_create_archive(const char *src_dir, const char *dst_prefix,
                             uint32_t chunk_size, uint16_t mode,
@@ -267,7 +254,6 @@ int kdp_pack_create_archive(const char *src_dir, const char *dst_prefix,
         return 0;
     }
 
-    /* Optional geforderte .000-Endung vom Basisnamen entfernen */
     strncpy(clean_prefix, dst_prefix, sizeof(clean_prefix) - 1);
     clean_prefix[sizeof(clean_prefix) - 1] = '\0';
     {
@@ -314,6 +300,8 @@ int kdp_pack_create_archive(const char *src_dir, const char *dst_prefix,
         return 0;
     }
 
+    running_total_crc = kdp_crc32_init();
+
     for (i = 0UL; i < list.count && ok; i++) {
         kdp_entry_t ent;
         memset(&ent, 0, sizeof(ent));
@@ -340,9 +328,6 @@ int kdp_pack_create_archive(const char *src_dir, const char *dst_prefix,
             }
 
             while ((n = fread(buf, 1, sizeof(buf), in_fp)) > 0) {
-
-/* ------------------------------------------------------------------ */
-                /* CRC32 immer über die originalen unkomprimierten Nutzdaten */
                 running_total_crc = kdp_crc32_update(running_total_crc, buf, n);
 
                 if (mode == KDP_MODE_COMPRESSED) {
@@ -413,7 +398,6 @@ int kdp_pack_create_archive(const char *src_dir, const char *dst_prefix,
         return 0;
     }
 
-    /* Gesamt-CRC32 in den Header des ersten Chunks zurückschreiben */
     hdr.total_crc = kdp_crc32_final(running_total_crc);
 
     cw_build_filename(clean_prefix, 0UL, first_chunk_path, sizeof(first_chunk_path));
@@ -444,21 +428,3 @@ int kdp_pack_create_archive(const char *src_dir, const char *dst_prefix,
     kdp_pack_entry_list_free(&list);
     return 1;
 }
-
-/* CRC32 über einzelne Datei (streifenweise, kleiner Puffer)          */
-/* ------------------------------------------------------------------ */
-
-static uint32_t compute_file_crc(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    uint32_t crc = kdp_crc32_init();
-    unsigned char buf[KDP_IO_BUF_SIZE];
-    size_t n;
-    if (fp == NULL) return 0;
-    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
-        crc = kdp_crc32_update(crc, buf, n);
-    }
-    fclose(fp);
-    return kdp_crc32_final(crc);
-}
-
-

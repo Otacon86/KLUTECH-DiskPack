@@ -17,4 +17,7 @@ test_data/
 *.swo
 .DS_Store
 Thumbs.db
-```[cite: 6]
+*.lnk
+*.000
+*.001
+*.002

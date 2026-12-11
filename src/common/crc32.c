@@ -41,3 +41,4 @@ uint32_t kdp_crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
 uint32_t kdp_crc32_final(uint32_t crc) {
     return crc ^ 0xFFFFFFFFUL;
 }
+
