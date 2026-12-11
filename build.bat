@@ -3,13 +3,25 @@ setlocal EnableDelayedExpansion
 
 cd /d "%~dp0"
 
-set "BUILD_WIN=build\win"
-set "BUILD_DOS=build\dos"
+set "BIN_DIR=bin"
+set "OBJ_WIN=obj\win"
+set "OBJ_DOS=obj\dos"
 set "TEST_DIR=test_data"
 
-if not exist "%BUILD_WIN%" mkdir "%BUILD_WIN%"
-if not exist "%BUILD_DOS%" mkdir "%BUILD_DOS%"
+if not exist "%BIN_DIR%" mkdir "%BIN_DIR%"
+if not exist "%OBJ_WIN%" mkdir "%OBJ_WIN%"
+if not exist "%OBJ_DOS%" mkdir "%OBJ_DOS%"
 if not exist "%TEST_DIR%" mkdir "%TEST_DIR%"
+
+if not defined WATCOM (
+    if exist "C:\WATCOM\binnt\wcl.exe" set "WATCOM=C:\WATCOM"
+    if exist "D:\watcom\binnt\wcl.exe" set "WATCOM=D:\watcom"
+)
+
+if defined WATCOM (
+    set "PATH=%WATCOM%\binnt;%WATCOM%\binw;%PATH%"
+    set "INCLUDE=%WATCOM%\h;%WATCOM%\h\nt;src\common;src\pack_win;%INCLUDE%"
+)
 
 echo ============================================
 echo  KLUTECH-DiskPack Build Script
@@ -21,20 +33,42 @@ if /I "%~1"=="win" goto :build_win
 
 :build_win
 echo.
-echo [1/2] Baue Windows-Tool (kdp_pack.exe)...
+echo [1/2] Baue Windows-Tool (%BIN_DIR%\KDPACKWIN.EXE)...
 where gcc >nul 2>&1
 if %ERRORLEVEL%==0 (
-    gcc -O2 -Wall -Wextra -Isrc\common src\common\crc32.c src\pack_win\kdp_pack.c -o "%BUILD_WIN%\kdp_pack.exe"
+    gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\common\crc32.c -o "%OBJ_WIN%\crc32.o"
     if errorlevel 1 goto :fail
-    echo OK: %BUILD_WIN%\kdp_pack.exe erstellt.
+    gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_core.c -o "%OBJ_WIN%\kdp_pack_core.o"
+    if errorlevel 1 goto :fail
+    gcc -O2 -Wall -Wextra -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_ui.c -o "%OBJ_WIN%\kdp_pack_ui.o"
+    if errorlevel 1 goto :fail
+    gcc -O2 "%OBJ_WIN%\crc32.o" "%OBJ_WIN%\kdp_pack_core.o" "%OBJ_WIN%\kdp_pack_ui.o" -o "%BIN_DIR%\KDPACKWIN.EXE" -mwindows -lcomctl32 -lshell32 -luser32 -lgdi32
+    if errorlevel 1 goto :fail
+    echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
 ) else (
     where cl >nul 2>&1
     if %ERRORLEVEL%==0 (
-        cl /nologo /O2 /W3 /Isrc\common src\common\crc32.c src\pack_win\kdp_pack.c /Fe:"%BUILD_WIN%\kdp_pack.exe"
+        cl /nologo /O2 /W3 /c /Isrc\common /Isrc\pack_win /Fo"%OBJ_WIN%\\" src\common\crc32.c src\pack_win\kdp_pack_core.c src\pack_win\kdp_pack_ui.c
         if errorlevel 1 goto :fail
-        echo OK: %BUILD_WIN%\kdp_pack.exe erstellt.
+        link /nologo /SUBSYSTEM:WINDOWS /OUT:"%BIN_DIR%\KDPACKWIN.EXE" "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_pack_core.obj" "%OBJ_WIN%\kdp_pack_ui.obj" comctl32.lib shell32.lib user32.lib gdi32.lib
+        if errorlevel 1 goto :fail
+        echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
     ) else (
-        echo WARNUNG: Weder gcc noch cl im PATH gefunden. Windows-Build uebersprungen.
+        where wcl386 >nul 2>&1
+        if %ERRORLEVEL%==0 (
+            wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\common\crc32.c -fo="%OBJ_WIN%\crc32.obj"
+            if errorlevel 1 goto :fail
+            wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_core.c -fo="%OBJ_WIN%\kdp_pack_core.obj"
+            if errorlevel 1 goto :fail
+            wcl386 -bt=nt -l=nt_win -c -Isrc\common -Isrc\pack_win src\pack_win\kdp_pack_ui.c -fo="%OBJ_WIN%\kdp_pack_ui.obj"
+            if errorlevel 1 goto :fail
+            wcl386 -bt=nt -l=nt_win "%OBJ_WIN%\crc32.obj" "%OBJ_WIN%\kdp_pack_core.obj" "%OBJ_WIN%\kdp_pack_ui.obj" -fe="%BIN_DIR%\KDPACKWIN.EXE" comctl32.lib shell32.lib user32.lib gdi32.lib
+            if errorlevel 1 goto :fail
+            echo OK: %BIN_DIR%\KDPACKWIN.EXE erstellt.
+        ) else (
+            echo FEHLER: Weder gcc, cl noch wcl386 im PATH gefunden. Windows-Build fehlgeschlagen.
+            goto :fail
+        )
     )
 )
 
@@ -42,37 +76,30 @@ if /I "%~1"=="win" goto :done
 
 :build_dos
 echo.
-echo [2/2] Baue MS-DOS 6.00 Tool (KDPACK.EXE mit Open Watcom)...
-
-if not defined WATCOM (
-    if exist "C:\WATCOM\binnt\wcl.exe" set "WATCOM=C:\WATCOM"
-)
-
-if defined WATCOM (
-    set "PATH=%WATCOM%\binnt;%WATCOM%\binw;%PATH%"
-    set "INCLUDE=%WATCOM%\h;%WATCOM%\h\nt;src\common"
-)
+echo [2/2] Baue MS-DOS 6.00 Tool (%BIN_DIR%\KDPACK.EXE mit Open Watcom)...
 
 where wcl >nul 2>&1
-if errorlevel 1 (
-    echo FEHLER: Open Watcom (wcl.exe) nicht gefunden.
+if %ERRORLEVEL% NEQ 0 (
+    echo FEHLER: Open Watcom wcl.exe nicht gefunden.
     echo Bitte WATCOM-Pfad pruefen oder Open Watcom Umgebung setzen.
     goto :fail
 )
 
-rem -bt=dos : Zielsystem MS-DOS
-rem -ms   : Small Memory Model (kompakt fuer 16-bit DOS)
-rem -0    : 8086-kompatibler Code (laeuft auch auf aelterer CPU)
-rem -wx   : Warnungen anzeigen
-wcl -bt=dos -ms -0 -wx -Isrc\common src\common\crc32.c src\unpack_dos\kdp_unpack.c -fe="%BUILD_DOS%\KDPACK.EXE"
+wcl -bt=dos -ms -0 -wx -c -Isrc\common src\common\crc32.c -fo="%OBJ_DOS%\crc32.obj"
 if errorlevel 1 goto :fail
-echo OK: %BUILD_DOS%\KDPACK.EXE erstellt.
+wcl -bt=dos -ms -0 -wx -c -Isrc\common src\unpack_dos\kdp_unpack.c -fo="%OBJ_DOS%\kdp_unpack.obj"
+if errorlevel 1 goto :fail
+wcl -bt=dos -ms -0 -wx "%OBJ_DOS%\crc32.obj" "%OBJ_DOS%\kdp_unpack.obj" -fe="%BIN_DIR%\KDPACK.EXE"
+if errorlevel 1 goto :fail
+echo OK: %BIN_DIR%\KDPACK.EXE erstellt.
 goto :done
 
 :clean
 echo Raeume Build-Artefakte auf...
 if exist "build" rmdir /s /q "build"
-echo OK: build\ entfernt.
+if exist "obj" rmdir /s /q "obj"
+if exist "bin" rmdir /s /q "bin"
+echo OK: Artefakte entfernt.
 goto :end
 
 :fail

@@ -1,60 +1,43 @@
-#include <string.h>
-#include <stdint.h>
-#include <stdarg.h>
-#include <ctype.h>
-#include <windows.h>
+#include "crc32.h"
 
-// CRC32 table
-const uint32_t crc32_table[256] = {
-    // Precomputed CRC32 table for polynomial 0x04C11DB7
-};
+static uint32_t kdp_crc_table[256];
+static int kdp_crc_table_ready = 0;
 
-// Initialize CRC32
-uint32_t crc32_init(void) {
-    // Initialize table
+static void kdp_build_crc_table(void) {
+    uint32_t i, j, c;
+    for (i = 0U; i < 256U; i++) {
+        c = i;
+        for (j = 0U; j < 8U; j++) {
+            if (c & 1U) {
+                c = 0xEDB88320UL ^ (c >> 1);
+            } else {
+                c = c >> 1;
+            }
+        }
+        kdp_crc_table[i] = c;
+    }
+    kdp_crc_table_ready = 1;
 }
 
-// Update CRC32 with data
-uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
-    // Update logic
+uint32_t kdp_crc32_init(void) {
+    if (!kdp_crc_table_ready) {
+        kdp_build_crc_table();
+    }
+    return 0xFFFFFFFFUL;
 }
 
-// Finalize CRC32
-uint32_t crc32_final(uint32_t crc) {
-    // Finalize logic
+uint32_t kdp_crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+    size_t i;
+    uint32_t c = crc;
+    if (!kdp_crc_table_ready) {
+        kdp_build_crc_table();
+    }
+    for (i = 0; i < len; i++) {
+        c = kdp_crc_table[(c ^ (uint32_t)data[i]) & 0xFFU] ^ (c >> 8);
+    }
+    return c;
 }
 
-// 8.3 filename conversion
-void convert_to_8_3(const char *input, char *output) {
-    // Conversion logic
-}
-
-// Progress bar
-void draw_progress_bar(double percent) {
-    // Progress bar with \r
-}
-
-// File splitting
-void split_file(const char *filename, size_t chunk_size) {
-    // Split logic
-}
-
-// Directory traversal
-void traverse_directory(const char *path) {
-    // Recursive directory reading
-}
-
-// CRC32 verification
-bool verify_crc32(const char *filename, uint32_t expected_crc) {
-    // Verification logic
-}
-
-// Main packing function
-void pack_directory(const char *source, const char *dest) {
-    // Main packing logic
-}
-
-// Main unpacking function
-void unpack_archive(const char *archive, const char *dest) {
-    // Main unpacking logic
+uint32_t kdp_crc32_final(uint32_t crc) {
+    return crc ^ 0xFFFFFFFFUL;
 }

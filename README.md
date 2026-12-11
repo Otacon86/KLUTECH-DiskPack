@@ -1,19 +1,18 @@
-# Build Instructions
+# KLUTECH-DiskPack
 
-## Windows (Pack Program)
-1. Install MSVC or MinGW
-2. Compile with:
-   cl /EHsc /O2 kdp_pack.c common/crc32.c common/kdp_format.h
+Kostenloses Open-Source-Programm (MIT-Lizenz) in C zum Verpacken von Ordnern, Splitten auf 1,44-MB-Disketten (`NAME.000` bis `NAME.00x`, Standard `1.474.560` Bytes = `1440 * 1024`) und Wiederherstellen inklusive CRC32-Pruefsummen-Kontrolle und Fortschrittsbalken fuer Systeme ohne CD-ROM-Laufwerk – speziell fuer **MS-DOS 6.00** sowie klassische Windows-Versionen (**Windows 95, 98, 2000, XP, 7** und neuer).
 
-## MS-DOS 6.00 (Unpack Program)
-1. Install Open Watcom
-2. Compile with:
-   wcl -32 -mt -c kdp_unpack.c common/crc32.c common/kdp_format.h
-3. Link with DOS linker
+**Autor:** Otacon86  
+**Lizenz:** Kostenloses Open Source (MIT)
 
-## Test Scenario
-1. Create 6 MB test data (e.g., 1000 6 KB files)
-2. Run pack: kdp_pack.exe "C:\Test" "D:\Backup"
-3. Verify chunks: D:\Backup\TEST.000 - TEST.00x
-4. Unpack: kdp_unpack.exe "D:\Backup" "A:\"
-5. Verify CRC32 matches original data
+---
+
+## Bauen (Build)
+
+Mit `build.bat` werden Windows-Tool und MS-DOS-6.00-Tool (`KDPACK.EXE` ueber Open Watcom) gebaut:
+
+```bat
+build.bat
+build.bat win
+build.bat dos
+build.bat clean

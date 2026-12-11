@@ -1,16 +1,24 @@
 #ifndef KDP_FORMAT_H
 #define KDP_FORMAT_H
 
-#include <string.h>
 #include <stdint.h>
 
-// Magic number for KDP format
-#define KDP_MAGIC "KDP1"
-#define KDP_VERSION 0x0001
+#define KDP_MAGIC         "KDP1"
+#define KDP_VERSION       1U
+#define KDP_CHUNK_720K    737280UL  /* 720 * 1024 Bytes */
+#define KDP_CHUNK_1200K   1228800UL /* 1200 * 1024 Bytes */
+#define KDP_CHUNK_1440K   1474560UL /* 1440 * 1024 Bytes */
+#define KDP_IO_BUF_SIZE   4096U
+#define KDP_MAX_PATH_83   108
 
-// Container header
+#define KDP_FLAG_DIR      0x0001U
+
+#if defined(_MSC_VER) || defined(__WATCOMC__) || defined(__GNUC__)
+#pragma pack(push, 1)
+#endif
+
 typedef struct {
-    char magic[4];
+    char     magic[4];
     uint16_t version;
     uint32_t chunk_size;
     uint32_t total_size;
@@ -18,16 +26,16 @@ typedef struct {
     uint32_t entry_count;
 } kdp_header_t;
 
-// Entry structure
 typedef struct {
     uint32_t crc32;
     uint16_t flags;
     uint16_t name_len;
-    char name[256];
+    char     name[KDP_MAX_PATH_83];
+    uint32_t data_size;
 } kdp_entry_t;
 
-// Helper functions
-void draw_progress_bar(double percent);
-void convert_to_8_3(const char *input, char *output);
+#if defined(_MSC_VER) || defined(__WATCOMC__) || defined(__GNUC__)
+#pragma pack(pop)
+#endif
 
-#endif // KDP_FORMAT_H
+#endif

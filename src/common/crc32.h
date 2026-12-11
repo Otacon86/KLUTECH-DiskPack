@@ -1,14 +1,11 @@
-#ifndef CRC32_H
-#define CRC32_H
+#ifndef KDP_CRC32_H
+#define KDP_CRC32_H
 
+#include <stddef.h>
 #include <stdint.h>
 
-// CRC32 table
-extern const uint32_t crc32_table[256];
+uint32_t kdp_crc32_init(void);
+uint32_t kdp_crc32_update(uint32_t crc, const uint8_t *data, size_t len);
+uint32_t kdp_crc32_final(uint32_t crc);
 
-// CRC32 functions
-uint32_t crc32_init(void);
-uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len);
-uint32_t crc32_final(uint32_t crc);
-
-#endif // CRC32_H
+#endif
